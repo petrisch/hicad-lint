@@ -1,0 +1,10 @@
+REM   HICAD-NT  :  2.0 VN:102
+REM          HiCAD           
+START   59    
+
+REM*************
+IF %SPL=3 or SPL=4 THEN
+  %FOO:=3
+IFEND
+
+99:END

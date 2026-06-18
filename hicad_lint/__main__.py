@@ -1,0 +1,326 @@
+import argparse
+import ctypes
+import os
+import sys
+from dataclasses import dataclass
+from typing import List
+
+from tree_sitter import Language, Parser
+
+# Can be overridden from environment:
+#   set HICAD_TS_LIB=C:\path\to\hicad.dll
+DEFAULT_LANGUAGE_PATH = os.environ.get(
+    "HICAD_TS_LIB",
+    os.path.abspath(
+        os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "tree-sitter-hicad",
+            "build",
+            "hicad.dll",
+        )
+    ),
+)
+
+LANGUAGE_NAME = "hicad"
+HICAD_MAC_ENCODING = "latin1"
+
+# Keep DLL alive globally.
+# Important: if ctypes unloads/GCs it, the language pointer may become invalid.
+_LIB_HANDLE = None
+
+
+@dataclass
+class LintMessage:
+    line: int
+    col: int
+    severity: str  # "error" or "warning"
+    message: str
+
+    def __str__(self) -> str:
+        col = max(1, self.col)
+        return f"{self.line}:{col}: {self.severity}: {self.message}"
+
+
+def point_to_line_col(point):
+    if hasattr(point, "row") and hasattr(point, "column"):
+        return point.row + 1, point.column + 1
+
+    return point[0] + 1, point[1] + 1
+
+
+def node_text(node, source_bytes: bytes) -> str:
+    return source_bytes[node.start_byte : node.end_byte].decode(
+        HICAD_MAC_ENCODING,
+        errors="replace",
+    )
+
+
+_parser = None
+
+
+def load_language_parser(lib_path: str) -> Parser:
+
+    # caching
+    global _parser
+    if _parser is not None:
+        return _parser
+
+    global _LIB_HANDLE
+
+    if not os.path.exists(lib_path):
+        print(f"1:1: error: Tree-sitter parser library not found: {lib_path}")
+        sys.exit(1)
+
+    _LIB_HANDLE = ctypes.CDLL(lib_path)
+
+    symbol_name = f"tree_sitter_{LANGUAGE_NAME}"
+
+    try:
+        language_function = getattr(_LIB_HANDLE, symbol_name)
+    except AttributeError:
+        print(f"1:1: error: Parser DLL does not export symbol '{symbol_name}'")
+        sys.exit(1)
+
+    language_function.restype = ctypes.c_void_p
+    language_ptr = language_function()
+
+    if not language_ptr:
+        print("1:1: error: Failed to get Tree-sitter language pointer")
+        sys.exit(1)
+
+    PyCapsule_New = ctypes.pythonapi.PyCapsule_New
+    PyCapsule_New.restype = ctypes.py_object
+    PyCapsule_New.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+    ]
+
+    capsule = PyCapsule_New(
+        language_ptr,
+        b"tree_sitter.Language",
+        None,
+    )
+
+    language = Language(capsule)
+    parser = Parser(language)
+    _parser = parser
+
+    return parser
+
+
+def check_trailing_whitespace(source: str, messages: List[LintMessage]) -> None:
+    for line_no, line in enumerate(source.splitlines(), start=1):
+        stripped = line.rstrip(" \t")
+        if stripped != line:
+            messages.append(
+                LintMessage(
+                    line=line_no,
+                    col=len(stripped) + 1,
+                    severity="warning",
+                    message="Trailing whitespace",
+                )
+            )
+
+
+def collect_parse_errors(node, messages: List[LintMessage]) -> None:
+    """
+    Detect Tree-sitter ERROR nodes and missing nodes.
+    """
+
+    if node.type == "ERROR":
+        line, col = point_to_line_col(node.start_point)
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="error",
+                message="Parse error",
+            )
+        )
+
+    # Newer py-tree-sitter exposes is_missing.
+    if getattr(node, "is_missing", False):
+        line, col = point_to_line_col(node.start_point)
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="error",
+                message=f"Missing syntax node: {node.type}",
+            )
+        )
+
+    for child in node.children:
+        collect_parse_errors(child, messages)
+
+
+def check_lowercase_keywords(
+    node, source_bytes: bytes, messages: List[LintMessage]
+) -> None:
+    """
+    Detect lower/mixed-case keyword tokens via grammar nodes.
+
+    This is better than regex because it avoids matching keywords inside:
+    - comments
+    - strings
+    - arbitrary free text
+    """
+
+    keyword_node_names = {
+        "if_kw",
+        "then_kw",
+        "else_kw",
+        "ifend_kw",
+        "for_kw",
+        "to_kw",
+        "next_kw",
+        "while_kw",
+        "whend_kw",
+        "repeat_kw",
+        "until_kw",
+        "wait_kw",
+        "warte_kw",
+        "echo_kw",
+        "vai_kw",
+        "var_kw",
+        "pfd_kw",
+        "del_kw",
+        "wert_kw",
+        "option_kw",
+        "input_kw",
+        "open_kw",
+        "close_kw",
+        "output_kw",
+        "copy_kw",
+        "mkdir_kw",
+        "goto_kw",
+        "point_kw",
+        "distance_kw",
+        "angle_kw",
+    }
+
+    # Some keyword-like grammar nodes are not named *_kw.
+    # Leaving comments for now, since its not a keyword yet
+    keyword_like_node_names = {
+        "logical_op",
+        "logical_var",
+        "flow_args",
+        "scalar_in",
+        "arithmetic_func",
+        "function_c",
+        "guidance_noarg",
+        "esc_statement",
+    }
+
+    if node.type in keyword_node_names or node.type in keyword_like_node_names:
+        text = node_text(node, source_bytes)
+
+        if text != text.upper():
+            line, col = point_to_line_col(node.start_point)
+            messages.append(
+                LintMessage(
+                    line=line,
+                    col=col,
+                    severity="warning",
+                    message=f"Keyword should be uppercase: {text} -> {text.upper()}",
+                )
+            )
+
+    for child in node.children:
+        check_lowercase_keywords(child, source_bytes, messages)
+
+
+def check_condition_depth(
+    node,
+    messages: List[LintMessage],
+    depth: int = 0,
+    max_depth: int = 6,
+) -> None:
+    """
+    Detect IF nesting deeper than max_depth.
+    We count named `condition` nodes.
+    """
+
+    current_depth = depth
+
+    if node.type == "condition":
+        current_depth += 1
+
+        if current_depth > max_depth:
+            line, col = point_to_line_col(node.start_point)
+            messages.append(
+                LintMessage(
+                    line=line,
+                    col=col,
+                    severity="error",
+                    message=(
+                        f"Conditions nested deeper than {max_depth} "
+                        f"levels: depth={current_depth}"
+                    ),
+                )
+            )
+
+    for child in node.children:
+        check_condition_depth(
+            child,
+            messages,
+            depth=current_depth,
+            max_depth=max_depth,
+        )
+
+
+def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
+    parser = load_language_parser(lib_path)
+    tree = parser.parse(source_bytes)
+    root = tree.root_node
+
+    source_text = source_bytes.decode(HICAD_MAC_ENCODING, errors="replace")
+
+    messages: List[LintMessage] = []
+
+    check_trailing_whitespace(source_text, messages)
+    collect_parse_errors(root, messages)
+    check_lowercase_keywords(root, source_bytes, messages)
+    check_condition_depth(root, messages, max_depth=6)
+
+    messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
+    return messages
+
+
+def lint_file(path: str, lib_path: str) -> List[LintMessage]:
+    with open(path, "rb") as f:
+        source_bytes = f.read()
+
+    return lint_source(source_bytes, lib_path)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("file", help="The file to be parsed")
+    parser.add_argument(
+        "--ts-lib",
+        default=DEFAULT_LANGUAGE_PATH,
+        help="Path to the tree-sitter lib",
+    )
+
+    args = parser.parse_args()
+
+    try:
+        messages = lint_file(args.file, args.ts_lib)
+    except Exception as exc:
+        print(f"1:1: error: Linter crashed: {exc}")
+        sys.exit(2)
+
+    for msg in messages:
+        print(str(msg))
+
+    if any(msg.severity.lower() == "error" for msg in messages):
+        sys.exit(1)
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

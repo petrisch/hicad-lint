@@ -1,0 +1,86 @@
+# Project specific
+.data
+*data
+*logs
+*.pdf
+*.BAK
+*.exe
+*.lnk
+*~
+*.xls
+*.xlsx
+*.csv
+*.kdbx
+*.env
+
+# Editor
+
+# Distribution / packaging / venv
+__pycache__
+jiravenv
+venv
+.Python
+.build
+build/
+develop-eggs/
+.dist
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+PKG-INFO
+Sources.txt
+entry_points.txt
+requires.txt
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
+
+# Translations
+*.mo
+*.pot
+
+# Sphinx documentation
+docs/_build/
+
+# PyBuilder
+.pybuilder/
+target/
+
+
+# PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
+__pypackages__/
+
+# mkdocs documentation
+/site

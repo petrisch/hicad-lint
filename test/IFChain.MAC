@@ -1,0 +1,27 @@
+REM IF statements nested too deep
+START   59
+
+IF %FOO=42 THEN
+  %FOO1:=1
+  IF %FOO=43 THEN
+    %FOO2:=2
+    IF %FOO=44 THEN
+      %FOO3:=3
+      IF %FOO=45 THEN
+        %FOO4:=4
+        IF %FOO=46 THEN
+          %FOO5:=5
+          IF %FOO=47 THEN
+            %FOO6:=6
+            IF %FOO=48 THEN
+              %FOO7:=7
+            IFEND
+          IFEND
+        IFEND
+      IFEND
+    IFEND
+  IFEND
+IFEND
+
+
+END
