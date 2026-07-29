@@ -318,6 +318,38 @@ def check_condition_depth(
         )
 
 
+def check_immediate_argument(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check for point_immediate_argument.
+
+    Stuff like: POINT A0 1 2
+    is valid, but should be avoided.
+
+    """
+    if node.type == "point_immediate_argument":
+        text = node_text(node, source_bytes)
+        # first_three = text[:3]
+
+        line, col = point_to_line_col(node.start_point)
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="warning",
+                message=f"Point arguments should always be seperated: {text}",
+            )
+        )
+
+        return
+
+    for child in node.children:
+        check_immediate_argument(child, source_bytes, messages)
+
+
 def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
@@ -332,6 +364,7 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_lowercase_keywords(root, source_bytes, messages)
     check_comment_rem_casing(root, source_bytes, messages)
     check_condition_depth(root, messages, max_depth=6)
+    check_immediate_argument(root, source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages

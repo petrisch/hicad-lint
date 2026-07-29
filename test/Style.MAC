@@ -1,0 +1,11 @@
+REM   HICAD-NT  :  2.0 VN:102
+REM          HiCAD
+START   59
+
+REM This should trigger "Point arguments should be seperated"
+POINT A0 1 2
+
+REM This should not trigger
+POINT A 0 1 2
+
+END
