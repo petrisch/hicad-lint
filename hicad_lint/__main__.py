@@ -232,6 +232,53 @@ def check_lowercase_keywords(
         check_lowercase_keywords(child, source_bytes, messages)
 
 
+def check_comment_rem_casing(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check comment nodes only.
+
+    If a comment starts with rem/Rem/rEm/etc., require the first
+    three characters to be uppercase REM.
+
+    This intentionally only checks text[0:3], so strings like "fremd"
+    or text containing rem later in the comment are ignored.
+    """
+
+    comment_node_names = {
+        # Adjust these to match your grammar
+        "comment",
+        "line_comment",
+    }
+
+    if node.type in comment_node_names:
+        text = node_text(node, source_bytes)
+
+        first_three = text[:3]
+
+        if first_three.lower() == "rem" and first_three != "REM":
+            line, col = point_to_line_col(node.start_point)
+            messages.append(
+                LintMessage(
+                    line=line,
+                    col=col,
+                    severity="warning",
+                    message=f"Comment keyword should be uppercase: {
+                        first_three
+                    } -> REM",
+                )
+            )
+
+        # Important: do not recurse into comments.
+        # A comment is already handled as a single linting domain.
+        return
+
+    for child in node.children:
+        check_comment_rem_casing(child, source_bytes, messages)
+
+
 def check_condition_depth(
     node,
     messages: List[LintMessage],
@@ -283,6 +330,7 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_trailing_whitespace(source_text, messages)
     collect_parse_errors(root, messages)
     check_lowercase_keywords(root, source_bytes, messages)
+    check_comment_rem_casing(root, source_bytes, messages)
     check_condition_depth(root, messages, max_depth=6)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))

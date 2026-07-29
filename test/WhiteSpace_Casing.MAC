@@ -7,4 +7,13 @@ IF %SPL=3 or SPL=4 THEN
   %FOO:=3
 IFEND
 
+rem foo
+remfoo
+
+REM the rem in fremd should not trigger
+IF $SPL="fremd" THEN
+  %FOO:=4
+IFEND
+
+
 99:END

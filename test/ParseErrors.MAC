@@ -6,5 +6,6 @@ REM*************
 IF %SPL=3 or SPL=4 THEN
   %FOO:=3
 IFEND
+IFEND
 
-99:END
+END

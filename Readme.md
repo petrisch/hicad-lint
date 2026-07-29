@@ -1,5 +1,8 @@
 # Linter for HiCAD Macro files
 
+- [ ] Make comments case warning
+- [ ] Make the linter to highlight `POINT A0 X Y` to seperate the 0
+
 This is a linter which uses [tree-sitter-hicad](https://github.com/petrisch/tree-sitter-hicad)
 as its parser. Then adds linting functionality on top of it.
 It detects:
