@@ -69,3 +69,5 @@ Now it can be setup in neovim using [mfussenegger/nvim-lint](https://github.com/
 
 - [x] Make comments case warning
 - [x] Make the linter to highlight `POINT A0 X Y` to seperate the 0
+- [x] Make a warning for empty loops or conditions
+- [ ] Give warning for DBEIN/DBAUS for it beeing old

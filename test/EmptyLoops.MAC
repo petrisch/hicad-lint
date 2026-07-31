@@ -1,0 +1,23 @@
+REM   HICAD-NT  :  2.0 VN:102
+REM          HiCAD
+START   59
+
+IF %FOO=42 THEN
+  REM should warn for empty body
+ELSE
+  %FOO:=42
+IFEND
+
+WHILE VORHD
+  REM should warn for empty body
+WHEND
+
+FOR %I:=1 TO 5
+  REM should warn for empty body
+NEXT I
+
+REPEAT
+  REM should warn for empty body
+UNTIL %I<5
+
+END

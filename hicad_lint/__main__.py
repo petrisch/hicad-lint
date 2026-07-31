@@ -340,7 +340,7 @@ def check_immediate_argument(
                 line=line,
                 col=col,
                 severity="warning",
-                message=f"Point arguments should always be seperated: {text}",
+                message=f"Point arguments should always be separated: {text}",
             )
         )
 
@@ -348,6 +348,283 @@ def check_immediate_argument(
 
     for child in node.children:
         check_immediate_argument(child, source_bytes, messages)
+
+
+def check_empty_loops(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check for empty loop blocks.
+
+    The grammar may not expose explicit body nodes, so this rule checks
+    child ranges inside loop nodes.
+
+    Comments and structural keywords do not count as executable content.
+    """
+
+    COMMENT_NODES = {
+        "comment",
+    }
+
+    CONTROL_FLOW_NODES = {
+        "while_loop",
+        "for_loop",
+        "repeat_loop",
+        "condition",
+    }
+
+    STRUCTURAL_NODES = {
+        "while_kw",
+        "whend_kw",
+        "for_kw",
+        "to_kw",
+        "next_kw",
+        "repeat_kw",
+        "until_kw",
+    }
+
+    LOOP_SPECS = {
+        "while_loop": {
+            "start_after": {"logical_expression"},
+            "end_before": {"whend_kw"},
+            "message": "Empty WHILE loop",
+        },
+        "for_loop": {
+            "start_after": {"for_header", "for_end"},
+            "end_before": {"next_kw"},
+            "message": "Empty FOR loop",
+        },
+        "repeat_loop": {
+            "start_after": {"repeat_kw"},
+            "end_before": {"until_kw"},
+            "message": "Empty REPEAT loop",
+        },
+    }
+
+    def text_of(child) -> str:
+        return node_text(child, source_bytes).strip()
+
+    def is_executable(child) -> bool:
+        """
+        Return True if this child/subtree contains executable content.
+        """
+
+        if child.type in COMMENT_NODES:
+            return False
+
+        if child.type in STRUCTURAL_NODES:
+            return False
+
+        if not child.is_named:
+            return False
+
+        # A nested control-flow node counts as content for the parent.
+        # It will still be checked separately by recursion.
+        if child.type in CONTROL_FLOW_NODES:
+            return True
+
+        if len(child.children) == 0:
+            return bool(text_of(child))
+
+        return any(is_executable(grandchild) for grandchild in child.children)
+
+    def has_executable(children) -> bool:
+        return any(is_executable(child) for child in children)
+
+    def warn(control_node, message: str) -> None:
+        line, col = point_to_line_col(control_node.start_point)
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="warning",
+                message=message,
+            )
+        )
+
+    def children_between(parent, start_after_types, end_before_types):
+        """
+        Return children after the last matching start marker and before
+        the first matching end marker.
+        """
+
+        children = list(parent.children)
+
+        start_index = -1
+        end_index = len(children)
+
+        for index, child in enumerate(children):
+            if child.type in start_after_types:
+                start_index = index
+
+        for index, child in enumerate(
+            children[start_index + 1 :],
+            start=start_index + 1,
+        ):
+            if child.type in end_before_types:
+                end_index = index
+                break
+
+        return children[start_index + 1 : end_index]
+
+    if node.type in LOOP_SPECS:
+        spec = LOOP_SPECS[node.type]
+
+        body_children = children_between(
+            parent=node,
+            start_after_types=spec["start_after"],
+            end_before_types=spec["end_before"],
+        )
+
+        if not has_executable(body_children):
+            warn(node, spec["message"])
+
+    for child in node.children:
+        check_empty_loops(child, source_bytes, messages)
+
+
+def check_empty_conditions(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check for empty IF branches.
+
+    Based on grammar:
+
+        condition:
+          IF logical_expression GOTO label
+          IF logical_expression THEN condition_alt
+
+        condition_alt:
+          optional(condition_block) IFEND
+          condition_alt_case
+
+        condition_alt_case:
+          optional(condition_block)
+          ELSE
+          optional(condition_block)
+          IFEND
+
+        condition_block:
+          repeat1(...)
+    """
+
+    def warn_at(target_node, message: str) -> None:
+        line, col = point_to_line_col(target_node.start_point)
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="warning",
+                message=message,
+            )
+        )
+
+    def first_child(parent, node_type: str):
+        for child in parent.children:
+            if child.type == node_type:
+                return child
+        return None
+
+    def check_condition_alt(condition_node, condition_alt_node) -> None:
+        """
+        condition_alt is either:
+
+            optional(condition_block) ifend_kw
+
+        or:
+
+            condition_alt_case
+        """
+
+        condition_alt_case = first_child(condition_alt_node, "condition_alt_case")
+
+        if condition_alt_case is not None:
+            check_condition_alt_case(condition_node, condition_alt_case)
+            return
+
+        # No ELSE case:
+        #
+        #   IF <condition> THEN
+        #     optional(condition_block)
+        #   IFEND
+        #
+        # If there is no condition_block, the THEN branch is empty.
+        then_block = first_child(condition_alt_node, "condition_block")
+
+        if then_block is None:
+            then_kw = first_child(condition_node, "then_kw")
+            warn_at(
+                then_kw if then_kw is not None else condition_node,
+                "Empty IF THEN block",
+            )
+
+    def check_condition_alt_case(condition_node, condition_alt_case_node) -> None:
+        """
+        condition_alt_case shape:
+
+            optional(condition_block)
+            else_kw
+            optional(condition_block)
+            ifend_kw
+
+        Split direct children around else_kw.
+        """
+
+        then_children = []
+        else_children = []
+
+        current_branch = "then"
+        else_kw_node = None
+
+        for child in condition_alt_case_node.children:
+            if child.type == "else_kw":
+                current_branch = "else"
+                else_kw_node = child
+                continue
+
+            if child.type == "ifend_kw":
+                current_branch = None
+                continue
+
+            if current_branch == "then":
+                then_children.append(child)
+            elif current_branch == "else":
+                else_children.append(child)
+
+        then_has_block = any(child.type == "condition_block" for child in then_children)
+        else_has_block = any(child.type == "condition_block" for child in else_children)
+
+        if not then_has_block:
+            then_kw = first_child(condition_node, "then_kw")
+            warn_at(
+                then_kw if then_kw is not None else condition_node,
+                "Empty IF THEN block",
+            )
+
+        if not else_has_block:
+            warn_at(
+                else_kw_node if else_kw_node is not None else condition_alt_case_node,
+                "Empty IF ELSE block",
+            )
+
+    if node.type == "condition":
+        condition_alt = first_child(node, "condition_alt")
+
+        # Inline IF has no condition_alt:
+        #
+        #   IF <cond> GOTO <label>
+        #
+        # So only check block IFs.
+        if condition_alt is not None:
+            check_condition_alt(node, condition_alt)
+
+    for child in node.children:
+        check_empty_conditions(child, source_bytes, messages)
 
 
 def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
@@ -365,6 +642,8 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_comment_rem_casing(root, source_bytes, messages)
     check_condition_depth(root, messages, max_depth=6)
     check_immediate_argument(root, source_bytes, messages)
+    check_empty_loops(root, source_bytes, messages)
+    check_empty_conditions(root, source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages
