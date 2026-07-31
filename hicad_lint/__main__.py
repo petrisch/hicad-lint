@@ -627,6 +627,40 @@ def check_empty_conditions(
         check_empty_conditions(child, source_bytes, messages)
 
 
+def check_old_keywords(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check for keywords that are potentially unsupported.
+
+    Stuff like: DBEIN, which is only valid in older HiCAD
+
+    """
+
+    deprecated_keywords = ["DBEIN", "DBAUS"]
+
+    if node.type == "guidance_noarg":
+        print("found")
+        text = node_text(node, source_bytes)
+        if text in deprecated_keywords:
+            line, col = point_to_line_col(node.start_point)
+            messages.append(
+                LintMessage(
+                    line=line,
+                    col=col,
+                    severity="warning",
+                    message=f"Keyword might not be supported in newer hicad: {text}",
+                )
+            )
+
+        return
+
+    for child in node.children:
+        check_old_keywords(child, source_bytes, messages)
+
+
 def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
@@ -644,6 +678,7 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_immediate_argument(root, source_bytes, messages)
     check_empty_loops(root, source_bytes, messages)
     check_empty_conditions(root, source_bytes, messages)
+    check_old_keywords(root, source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages
