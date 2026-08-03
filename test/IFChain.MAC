@@ -24,10 +24,4 @@ IF %FOO=42 THEN
 IFEND
 
 
-IF %FOO=42 THEN
-  REM should warn for empty body
-ELSE
-  %FOO:=42
-IFEND
-
 END

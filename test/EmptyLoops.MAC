@@ -16,8 +16,16 @@ FOR %I:=1 TO 5
   REM should warn for empty body
 NEXT I
 
+FOR %I:=1 TO 5
+  %FOO:=42
+NEXT I
+
 REPEAT
   REM should warn for empty body
+UNTIL %I<5
+
+REPEAT
+  %FOO:=42
 UNTIL %I<5
 
 END

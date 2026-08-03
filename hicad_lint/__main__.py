@@ -358,10 +358,12 @@ def check_empty_loops(
     """
     Check for empty loop blocks.
 
-    The grammar may not expose explicit body nodes, so this rule checks
-    child ranges inside loop nodes.
+    This version does not try to find a body by child ranges.
+    Instead, each loop type declares which direct child nodes are header/footer
+    nodes. Everything else is treated as possible body content.
 
-    Comments and structural keywords do not count as executable content.
+    This is more robust for grammars where WHILE/FOR/REPEAT do not expose
+    explicit body nodes.
     """
 
     COMMENT_NODES = {
@@ -372,39 +374,48 @@ def check_empty_loops(
         "while_loop",
         "for_loop",
         "repeat_loop",
-        "condition",
-    }
-
-    STRUCTURAL_NODES = {
-        "while_kw",
-        "whend_kw",
-        "for_kw",
-        "to_kw",
-        "next_kw",
-        "repeat_kw",
-        "until_kw",
     }
 
     LOOP_SPECS = {
         "while_loop": {
-            "start_after": {"logical_expression"},
-            "end_before": {"whend_kw"},
+            "ignored_nodes": {
+                "while_kw",
+                "logical_expression",
+                "whend_kw",
+            },
+            "keyword_node": "while_kw",
             "message": "Empty WHILE loop",
         },
         "for_loop": {
-            "start_after": {"for_header", "for_end"},
-            "end_before": {"next_kw"},
+            "ignored_nodes": {
+                "for_kw",
+                "for_header",
+                "for_end",
+                "to_kw",
+                "next_kw",
+            },
+            "keyword_node": "for_header",
             "message": "Empty FOR loop",
         },
         "repeat_loop": {
-            "start_after": {"repeat_kw"},
-            "end_before": {"until_kw"},
+            "ignored_nodes": {
+                "repeat_kw",
+                "until_kw",
+                "logical_expression",
+            },
+            "keyword_node": "repeat_kw",
             "message": "Empty REPEAT loop",
         },
     }
 
     def text_of(child) -> str:
         return node_text(child, source_bytes).strip()
+
+    def first_child(parent, node_type: str):
+        for child in parent.children:
+            if child.type == node_type:
+                return child
+        return None
 
     def is_executable(child) -> bool:
         """
@@ -414,14 +425,11 @@ def check_empty_loops(
         if child.type in COMMENT_NODES:
             return False
 
-        if child.type in STRUCTURAL_NODES:
-            return False
-
         if not child.is_named:
             return False
 
-        # A nested control-flow node counts as content for the parent.
-        # It will still be checked separately by recursion.
+        # A nested control-flow node counts as real body content for the parent.
+        # The nested node will still be checked by recursion.
         if child.type in CONTROL_FLOW_NODES:
             return True
 
@@ -433,8 +441,8 @@ def check_empty_loops(
     def has_executable(children) -> bool:
         return any(is_executable(child) for child in children)
 
-    def warn(control_node, message: str) -> None:
-        line, col = point_to_line_col(control_node.start_point)
+    def warn_at(target_node, message: str) -> None:
+        line, col = point_to_line_col(target_node.start_point)
         messages.append(
             LintMessage(
                 line=line,
@@ -444,42 +452,19 @@ def check_empty_loops(
             )
         )
 
-    def children_between(parent, start_after_types, end_before_types):
-        """
-        Return children after the last matching start marker and before
-        the first matching end marker.
-        """
-
-        children = list(parent.children)
-
-        start_index = -1
-        end_index = len(children)
-
-        for index, child in enumerate(children):
-            if child.type in start_after_types:
-                start_index = index
-
-        for index, child in enumerate(
-            children[start_index + 1 :],
-            start=start_index + 1,
-        ):
-            if child.type in end_before_types:
-                end_index = index
-                break
-
-        return children[start_index + 1 : end_index]
-
     if node.type in LOOP_SPECS:
         spec = LOOP_SPECS[node.type]
 
-        body_children = children_between(
-            parent=node,
-            start_after_types=spec["start_after"],
-            end_before_types=spec["end_before"],
-        )
+        body_children = [
+            child for child in node.children if child.type not in spec["ignored_nodes"]
+        ]
 
         if not has_executable(body_children):
-            warn(node, spec["message"])
+            keyword_node = first_child(node, spec["keyword_node"])
+            warn_at(
+                keyword_node if keyword_node is not None else node,
+                spec["message"],
+            )
 
     for child in node.children:
         check_empty_loops(child, source_bytes, messages)
@@ -642,7 +627,6 @@ def check_old_keywords(
     deprecated_keywords = ["DBEIN", "DBAUS"]
 
     if node.type == "guidance_noarg":
-        print("found")
         text = node_text(node, source_bytes)
         if text in deprecated_keywords:
             line, col = point_to_line_col(node.start_point)
