@@ -4,6 +4,7 @@ import os
 import sys
 from dataclasses import dataclass
 from typing import List
+import re
 
 from tree_sitter import Language, Parser
 
@@ -24,6 +25,35 @@ DEFAULT_LANGUAGE_PATH = os.environ.get(
 
 LANGUAGE_NAME = "hicad"
 HICAD_MAC_ENCODING = "latin1"
+
+ARITHMETIC_FUNCTION_NAMES = [
+    "LOG10",
+    "ACOS",
+    "AINT",
+    "ASIN",
+    "ATAN",
+    "COSH",
+    "NINT",
+    "SINH",
+    "SQRT",
+    "TANH",
+    "ABS",
+    "ARC",
+    "COS",
+    "EXP",
+    "GRD",
+    "LOG",
+    "SIG",
+    "SIN",
+    "SQR",
+    "TAN",
+]
+
+POINT_SPLIT_FUNCTION_RE = re.compile(
+    r"(?i)(^|[^A-Za-z0-9_])("
+    + "|".join(re.escape(name) for name in ARITHMETIC_FUNCTION_NAMES)
+    + r")$"
+)
 
 # Keep DLL alive globally.
 # Important: if ctypes unloads/GCs it, the language pointer may become invalid.
@@ -666,6 +696,78 @@ def check_bad_whitespace(source_bytes: bytes, messages: List[LintMessage]) -> No
         )
 
 
+def check_point_split_function_call(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Detect cases where a POINT argument looks like a split function call:
+
+        POINT P A B/COS (X)
+
+    The grammar may parse this as three arguments:
+
+        arg1 = A
+        arg2 = B/COS
+        arg3 = (X)
+
+    But semantically this is probably an invalid attempt at:
+
+        B/COS(X)
+
+    In POINT arguments, spaces separate arguments, so function calls should not
+    contain whitespace between the function name and '('.
+    """
+
+    POINT_OPTION_NODES = {
+        "point_2p_option",
+        "point_opt_option",
+        "point_a_option",
+    }
+
+    if node.type in POINT_OPTION_NODES:
+        point_args = [
+            child for child in node.children if child.type == "point_argument"
+        ]
+
+        for current_arg, next_arg in zip(point_args, point_args[1:]):
+            current_text_raw = node_text(current_arg, source_bytes)
+            current_text = current_text_raw.rstrip()
+
+            next_text = node_text(next_arg, source_bytes).lstrip()
+
+            match = POINT_SPLIT_FUNCTION_RE.search(current_text)
+
+            if match is not None and next_text.startswith("("):
+                function_name = match.group(2)
+
+                line, col = point_to_line_col(current_arg.start_point)
+
+                # current_text_raw normally has no leading whitespace because the
+                # node starts at the argument itself, but keep this robust anyway.
+                leading_len = len(current_text_raw) - len(
+                    current_text_raw.lstrip(" \t")
+                )
+                function_col_offset = leading_len + match.start(2)
+
+                messages.append(
+                    LintMessage(
+                        line=line,
+                        col=col + function_col_offset,
+                        severity="error",
+                        message=(
+                            "Whitespace between arithmetic function and '(' "
+                            f"in POINT argument: {function_name} (...). "
+                            f"Use {function_name}(...) instead."
+                        ),
+                    )
+                )
+
+    for child in node.children:
+        check_point_split_function_call(child, source_bytes, messages)
+
+
 def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
@@ -685,6 +787,7 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_empty_conditions(root, source_bytes, messages)
     check_old_keywords(root, source_bytes, messages)
     check_bad_whitespace(source_bytes, messages)
+    check_point_split_function_call(root, source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages

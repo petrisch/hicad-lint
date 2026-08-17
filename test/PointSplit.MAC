@@ -1,0 +1,16 @@
+REM   HICAD-NT  :  2.0 VN:102
+REM          HiCAD
+START   59
+
+REM Option call with invalid 3 point arguments
+OPTION 1 2
+  POINT   P (FW+NRW1) (F/2)/COS (NRW1)
+  POINT   P (FW+NRW1) (F/2)/SIN (NRW1)
+
+  REM This is valid and should not mark as error
+  POINT   P (FW+NRW1) (F/2)/COS(NRW1)
+
+REM This should also stay valid, maybe mark as warning later
+%FOO:= 5+COS (1)
+
+99:END
