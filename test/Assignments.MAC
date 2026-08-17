@@ -1,0 +1,11 @@
+REM   HICAD-NT  :  2.0 VN:102
+REM          HiCAD
+START   59
+
+REM Should warn for a assignment to a sys variable.
+%@KRB:=3
+
+DEL %@SZK
+
+
+99:END

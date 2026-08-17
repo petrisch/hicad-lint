@@ -768,7 +768,73 @@ def check_point_split_function_call(
         check_point_split_function_call(child, source_bytes, messages)
 
 
-def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
+def check_assignment_to_sysvar(
+    node,
+    source_bytes: bytes,
+    messages: List[LintMessage],
+) -> None:
+    """
+    Check if a system variable is being assigned to or deleted.
+
+    This is dangerous because these variables can change underneath
+    or may be controlled by HiCAD.
+    """
+
+    def first_descendant_of_type(parent, node_type: str):
+        if parent.type == node_type:
+            return parent
+
+        for child in parent.children:
+            found = first_descendant_of_type(child, node_type)
+            if found is not None:
+                return found
+
+        return None
+
+    def warn_at(target_node, action: str) -> None:
+        text = node_text(target_node, source_bytes)
+        line, col = point_to_line_col(target_node.start_point)
+
+        messages.append(
+            LintMessage(
+                line=line,
+                col=col,
+                severity="warning",
+                message=(
+                    f"{action} system variable {text}. "
+                    "System variables should usually not be modified directly."
+                ),
+            )
+        )
+
+    if node.type == "num_definition":
+        named_children = [child for child in node.children if child.is_named]
+
+        if named_children:
+            target = named_children[0]
+            sysvar = first_descendant_of_type(target, "num_special_sys_var")
+
+            if sysvar is not None:
+                warn_at(sysvar, "Assignment to")
+
+    if node.type == "assignment":
+        has_del = any(child.type == "del_kw" for child in node.children)
+
+        if has_del:
+            sysvar = first_descendant_of_type(node, "num_special_sys_var")
+
+            if sysvar is not None:
+                warn_at(sysvar, "Deletion of")
+
+    for child in node.children:
+        check_assignment_to_sysvar(child, source_bytes, messages)
+
+
+def lint_source(
+    source_bytes: bytes,
+    lib_path: str,
+    errors_only: bool = False,
+) -> List[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
     root = tree.root_node
@@ -777,23 +843,26 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
 
     messages: List[LintMessage] = []
 
-    check_trailing_whitespace(source_text, messages)
     collect_parse_errors(root, messages)
-    check_lowercase_keywords(root, source_bytes, messages)
-    check_comment_rem_casing(root, source_bytes, messages)
     check_condition_depth(root, messages, max_depth=6)
-    check_immediate_argument(root, source_bytes, messages)
-    check_empty_loops(root, source_bytes, messages)
-    check_empty_conditions(root, source_bytes, messages)
-    check_old_keywords(root, source_bytes, messages)
     check_bad_whitespace(source_bytes, messages)
     check_point_split_function_call(root, source_bytes, messages)
+
+    if not errors_only:
+        check_trailing_whitespace(source_text, messages)
+        check_lowercase_keywords(root, source_bytes, messages)
+        check_comment_rem_casing(root, source_bytes, messages)
+        check_immediate_argument(root, source_bytes, messages)
+        check_empty_loops(root, source_bytes, messages)
+        check_empty_conditions(root, source_bytes, messages)
+        check_old_keywords(root, source_bytes, messages)
+        check_assignment_to_sysvar(root, source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages
 
 
-def lint_file(path: str, lib_path: str) -> List[LintMessage]:
+def lint_file(path: str, lib_path: str, errors_only: bool = False) -> List[LintMessage]:
     with open(path, "rb") as f:
         source_bytes = f.read()
 
@@ -808,11 +877,15 @@ def main() -> None:
         default=DEFAULT_LANGUAGE_PATH,
         help="Path to the tree-sitter lib",
     )
-
+    parser.add_argument(
+        "--errors-only",
+        action="store_true",
+        help="Only run error checks and skip warning-only checks",
+    )
     args = parser.parse_args()
 
     try:
-        messages = lint_file(args.file, args.ts_lib)
+        messages = lint_file(args.file, args.ts_lib, errors_only=args.errors_only)
     except Exception as exc:
         print(f"1:1: error: Linter crashed: {exc}")
         sys.exit(2)
