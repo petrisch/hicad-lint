@@ -645,6 +645,27 @@ def check_old_keywords(
         check_old_keywords(child, source_bytes, messages)
 
 
+def check_bad_whitespace(source_bytes: bytes, messages: List[LintMessage]) -> None:
+    """
+    Check for tabs in the file, which should be spaces
+
+    """
+    for line_no, line in enumerate(source_bytes.splitlines(), start=1):
+        try:
+            col = line.index(b"\t") + 1
+        except ValueError:
+            continue
+
+        messages.append(
+            LintMessage(
+                line=line_no,
+                col=col,
+                severity="error",
+                message="Tabs have to be spaces",
+            )
+        )
+
+
 def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
@@ -663,6 +684,7 @@ def lint_source(source_bytes: bytes, lib_path: str) -> List[LintMessage]:
     check_empty_loops(root, source_bytes, messages)
     check_empty_conditions(root, source_bytes, messages)
     check_old_keywords(root, source_bytes, messages)
+    check_bad_whitespace(source_bytes, messages)
 
     messages.sort(key=lambda m: (m.line, m.col, m.severity, m.message))
     return messages

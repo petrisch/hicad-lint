@@ -71,3 +71,4 @@ Now it can be setup in neovim using [mfussenegger/nvim-lint](https://github.com/
 - [x] Make the linter to highlight `POINT A0 X Y` to seperate the 0
 - [x] Make a warning for empty loops or conditions
 - [x] Give warning for DBEIN/DBAUS for it beeing old
+- [x] Warn for every tab that should be a space

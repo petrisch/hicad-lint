@@ -15,5 +15,7 @@ IF $SPL="fremd" THEN
   %FOO:=4
 IFEND
 
+REM Never use Tabs
+	SAUS
 
 99:END

@@ -1,11 +1,16 @@
 REM   HICAD-NT  :  2.0 VN:102
-REM          HiCAD           
-START   59    
+REM          HiCAD
+START   59
 
 REM*************
 IF %SPL=3 or SPL=4 THEN
-  %FOO:=3
+  %FOO:=3 
 IFEND
 IFEND
+
+REM GOTO is written with a 0 instead of O
+IF %SPL=1 GOT0 10
+
+10: WAIT 42
 
 END
