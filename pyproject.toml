@@ -1,7 +1,7 @@
 [project]
 name = "hicad-lint"
 version = "0.0.1"
-dependencies = ["tree-sitter"]
+dependencies = ["tree-sitter>=0.26"]
 
 [project.scripts]
 hicad-lint = "hicad_lint.__main__:main"

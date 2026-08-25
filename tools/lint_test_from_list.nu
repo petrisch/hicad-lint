@@ -9,10 +9,10 @@ export def test_lint [
   | lines
   | each {|f|
 
-      let result = (
-        hicad-lint --ts-lib $tsLib $f
-        | complete
-      )
+    let result = (
+        hicad-lint --ts-lib $tsLib --errors-only $f
+     | complete
+    )
       if ($result.stdout | str contains "error") {
         print $"($f)"
       }

@@ -866,7 +866,7 @@ def lint_file(path: str, lib_path: str, errors_only: bool = False) -> List[LintM
     with open(path, "rb") as f:
         source_bytes = f.read()
 
-    return lint_source(source_bytes, lib_path)
+    return lint_source(source_bytes, lib_path, errors_only=errors_only)
 
 
 def main() -> None:
