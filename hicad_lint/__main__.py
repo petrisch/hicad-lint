@@ -3,7 +3,6 @@ import ctypes
 import os
 import sys
 from dataclasses import dataclass
-from typing import List
 import re
 
 from tree_sitter import Language, Parser
@@ -140,7 +139,7 @@ def load_language_parser(lib_path: str) -> Parser:
     return parser
 
 
-def check_trailing_whitespace(source: str, messages: List[LintMessage]) -> None:
+def check_trailing_whitespace(source: str, messages: list[LintMessage]) -> None:
     for line_no, line in enumerate(source.splitlines(), start=1):
         stripped = line.rstrip(" \t")
         if stripped != line:
@@ -154,7 +153,7 @@ def check_trailing_whitespace(source: str, messages: List[LintMessage]) -> None:
             )
 
 
-def collect_parse_errors(node, messages: List[LintMessage]) -> None:
+def collect_parse_errors(node, messages: list[LintMessage]) -> None:
     """
     Detect Tree-sitter ERROR nodes and missing nodes.
     """
@@ -187,7 +186,7 @@ def collect_parse_errors(node, messages: List[LintMessage]) -> None:
 
 
 def check_lowercase_keywords(
-    node, source_bytes: bytes, messages: List[LintMessage]
+    node, source_bytes: bytes, messages: list[LintMessage]
 ) -> None:
     """
     Detect lower/mixed-case keyword tokens via grammar nodes.
@@ -265,7 +264,7 @@ def check_lowercase_keywords(
 def check_comment_rem_casing(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check comment nodes only.
@@ -311,7 +310,7 @@ def check_comment_rem_casing(
 
 def check_condition_depth(
     node,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
     depth: int = 0,
     max_depth: int = 6,
 ) -> None:
@@ -351,7 +350,7 @@ def check_condition_depth(
 def check_immediate_argument(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check for point_immediate_argument.
@@ -383,7 +382,7 @@ def check_immediate_argument(
 def check_empty_loops(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check for empty loop blocks.
@@ -503,7 +502,7 @@ def check_empty_loops(
 def check_empty_conditions(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check for empty IF branches.
@@ -645,7 +644,7 @@ def check_empty_conditions(
 def check_old_keywords(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check for keywords that are potentially unsupported.
@@ -675,7 +674,7 @@ def check_old_keywords(
         check_old_keywords(child, source_bytes, messages)
 
 
-def check_bad_whitespace(source_bytes: bytes, messages: List[LintMessage]) -> None:
+def check_bad_whitespace(source_bytes: bytes, messages: list[LintMessage]) -> None:
     """
     Check for tabs in the file, which should be spaces
 
@@ -699,7 +698,7 @@ def check_bad_whitespace(source_bytes: bytes, messages: List[LintMessage]) -> No
 def check_point_split_function_call(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Detect cases where a POINT argument looks like a split function call:
@@ -771,7 +770,7 @@ def check_point_split_function_call(
 def check_assignment_to_sysvar(
     node,
     source_bytes: bytes,
-    messages: List[LintMessage],
+    messages: list[LintMessage],
 ) -> None:
     """
     Check if a system variable is being assigned to or deleted.
@@ -834,14 +833,14 @@ def lint_source(
     source_bytes: bytes,
     lib_path: str,
     errors_only: bool = False,
-) -> List[LintMessage]:
+) -> list[LintMessage]:
     parser = load_language_parser(lib_path)
     tree = parser.parse(source_bytes)
     root = tree.root_node
 
     source_text = source_bytes.decode(HICAD_MAC_ENCODING, errors="replace")
 
-    messages: List[LintMessage] = []
+    messages: list[LintMessage] = []
 
     collect_parse_errors(root, messages)
     check_condition_depth(root, messages, max_depth=6)
@@ -862,11 +861,44 @@ def lint_source(
     return messages
 
 
-def lint_file(path: str, lib_path: str, errors_only: bool = False) -> List[LintMessage]:
+def lint_file(
+    path: str,
+    lib_path: str,
+    errors_only: bool = False,
+) -> list[LintMessage]:
     with open(path, "rb") as f:
         source_bytes = f.read()
 
+    try:
+        validate_encoding(source_bytes)
+    except ValueError as exc:
+        return [
+            LintMessage(
+                line=1,
+                col=1,
+                severity="error",
+                message=str(exc),
+            )
+        ]
+
     return lint_source(source_bytes, lib_path, errors_only=errors_only)
+
+
+def validate_encoding(source_bytes: bytes) -> None:
+    """
+    HiCAD files must be ANSI/Latin-1.
+
+    Reject common Unicode BOMs before parsing.
+    """
+
+    if source_bytes.startswith(b"\xff\xfe"):
+        raise ValueError("Unsupported encoding UTF-16 LE. Expected ANSI/Latin-1.")
+
+    if source_bytes.startswith(b"\xfe\xff"):
+        raise ValueError("Unsupported encoding UTF-16 BE. Expected ANSI/Latin-1.")
+
+    if source_bytes.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("Unsupported encoding UTF-8 with BOM. Expected ANSI/Latin-1.")
 
 
 def main() -> None:
