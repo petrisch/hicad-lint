@@ -1,6 +1,6 @@
 [project]
 name = "hicad-lint"
-version = "0.0.1"
+version = "0.1.2"
 dependencies = ["tree-sitter>=0.26"]
 
 [project.scripts]
