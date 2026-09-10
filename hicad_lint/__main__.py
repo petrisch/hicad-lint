@@ -1,9 +1,10 @@
 import argparse
 import ctypes
+import importlib.metadata
 import os
+import re
 import sys
 from dataclasses import dataclass
-import re
 
 from tree_sitter import Language, Parser
 
@@ -47,6 +48,47 @@ ARITHMETIC_FUNCTION_NAMES = [
     "SQR",
     "TAN",
 ]
+
+
+COMMENT_NODES = {"comment"}
+
+CONTROL_FLOW_NODES = {
+    "while_loop",
+    "for_loop",
+    "repeat_loop",
+}
+
+LOOP_SPECS = {
+    "while_loop": {
+        "ignored_nodes": {
+            "while_kw",
+            "logical_expression",
+            "whend_kw",
+        },
+        "keyword_node": "while_kw",
+        "message": "Empty WHILE loop",
+    },
+    "for_loop": {
+        "ignored_nodes": {
+            "for_kw",
+            "for_header",
+            "for_end",
+            "to_kw",
+            "next_kw",
+        },
+        "keyword_node": "for_header",
+        "message": "Empty FOR loop",
+    },
+    "repeat_loop": {
+        "ignored_nodes": {
+            "repeat_kw",
+            "until_kw",
+            "logical_expression",
+        },
+        "keyword_node": "repeat_kw",
+        "message": "Empty REPEAT loop",
+    },
+}
 
 POINT_SPLIT_FUNCTION_RE = re.compile(
     r"(?i)(^|[^A-Za-z0-9_])("
@@ -158,7 +200,7 @@ def collect_parse_errors(node, messages: list[LintMessage]) -> None:
     Detect Tree-sitter ERROR nodes and missing nodes.
     """
 
-    if node.type == "ERROR":
+    if node.is_error:
         line, col = point_to_line_col(node.start_point)
         messages.append(
             LintMessage(
@@ -169,8 +211,7 @@ def collect_parse_errors(node, messages: list[LintMessage]) -> None:
             )
         )
 
-    # Newer py-tree-sitter exposes is_missing.
-    if getattr(node, "is_missing", False):
+    if node.is_missing:
         line, col = point_to_line_col(node.start_point)
         messages.append(
             LintMessage(
@@ -379,124 +420,195 @@ def check_immediate_argument(
         check_immediate_argument(child, source_bytes, messages)
 
 
+def warn_at(node, messages: list[LintMessage], message: str) -> None:
+    line, col = point_to_line_col(node.start_point)
+    messages.append(
+        LintMessage(
+            line=line,
+            col=col,
+            severity="warning",
+            message=message,
+        )
+    )
+
+
+def node_has_executable_content(
+    node,
+    source_bytes: bytes,
+) -> bool:
+    if node.type in COMMENT_NODES:
+        return False
+
+    if not node.is_named:
+        return False
+
+    if node.type in CONTROL_FLOW_NODES:
+        return True
+
+    if node.child_count == 0:
+        return bool(node_text(node, source_bytes).strip())
+
+    return any(
+        node_has_executable_content(child, source_bytes) for child in node.children
+    )
+
+
+def check_loop_node(
+    node,
+    source_bytes: bytes,
+    messages: list[LintMessage],
+) -> None:
+    spec = LOOP_SPECS.get(node.type)
+
+    if spec is None:
+        return
+
+    body_children = [
+        child for child in node.children if child.type not in spec["ignored_nodes"]
+    ]
+
+    if any(node_has_executable_content(child, source_bytes) for child in body_children):
+        return
+
+    keyword_node = first_child(node, spec["keyword_node"])
+    warn_at(
+        keyword_node or node,
+        messages,
+        spec["message"],
+    )
+
+
 def check_empty_loops(
     node,
     source_bytes: bytes,
     messages: list[LintMessage],
 ) -> None:
-    """
-    Check for empty loop blocks.
-
-    This version does not try to find a body by child ranges.
-    Instead, each loop type declares which direct child nodes are header/footer
-    nodes. Everything else is treated as possible body content.
-
-    This is more robust for grammars where WHILE/FOR/REPEAT do not expose
-    explicit body nodes.
-    """
-
-    COMMENT_NODES = {
-        "comment",
-    }
-
-    CONTROL_FLOW_NODES = {
-        "while_loop",
-        "for_loop",
-        "repeat_loop",
-    }
-
-    LOOP_SPECS = {
-        "while_loop": {
-            "ignored_nodes": {
-                "while_kw",
-                "logical_expression",
-                "whend_kw",
-            },
-            "keyword_node": "while_kw",
-            "message": "Empty WHILE loop",
-        },
-        "for_loop": {
-            "ignored_nodes": {
-                "for_kw",
-                "for_header",
-                "for_end",
-                "to_kw",
-                "next_kw",
-            },
-            "keyword_node": "for_header",
-            "message": "Empty FOR loop",
-        },
-        "repeat_loop": {
-            "ignored_nodes": {
-                "repeat_kw",
-                "until_kw",
-                "logical_expression",
-            },
-            "keyword_node": "repeat_kw",
-            "message": "Empty REPEAT loop",
-        },
-    }
-
-    def text_of(child) -> str:
-        return node_text(child, source_bytes).strip()
-
-    def first_child(parent, node_type: str):
-        for child in parent.children:
-            if child.type == node_type:
-                return child
-        return None
-
-    def is_executable(child) -> bool:
-        """
-        Return True if this child/subtree contains executable content.
-        """
-
-        if child.type in COMMENT_NODES:
-            return False
-
-        if not child.is_named:
-            return False
-
-        # A nested control-flow node counts as real body content for the parent.
-        # The nested node will still be checked by recursion.
-        if child.type in CONTROL_FLOW_NODES:
-            return True
-
-        if len(child.children) == 0:
-            return bool(text_of(child))
-
-        return any(is_executable(grandchild) for grandchild in child.children)
-
-    def has_executable(children) -> bool:
-        return any(is_executable(child) for child in children)
-
-    def warn_at(target_node, message: str) -> None:
-        line, col = point_to_line_col(target_node.start_point)
-        messages.append(
-            LintMessage(
-                line=line,
-                col=col,
-                severity="warning",
-                message=message,
-            )
-        )
-
-    if node.type in LOOP_SPECS:
-        spec = LOOP_SPECS[node.type]
-
-        body_children = [
-            child for child in node.children if child.type not in spec["ignored_nodes"]
-        ]
-
-        if not has_executable(body_children):
-            keyword_node = first_child(node, spec["keyword_node"])
-            warn_at(
-                keyword_node if keyword_node is not None else node,
-                spec["message"],
-            )
+    check_loop_node(node, source_bytes, messages)
 
     for child in node.children:
         check_empty_loops(child, source_bytes, messages)
+
+
+def first_child(parent, node_type: str):
+    return next(
+        (child for child in parent.children if child.type == node_type),
+        None,
+    )
+
+
+def warn_node(
+    node,
+    messages: list[LintMessage],
+    message: str,
+) -> None:
+    line, col = point_to_line_col(node.start_point)
+    messages.append(
+        LintMessage(
+            line=line,
+            col=col,
+            severity="warning",
+            message=message,
+        )
+    )
+
+
+def check_condition_alt_case(
+    condition_node,
+    alt_case_node,
+    messages: list[LintMessage],
+) -> None:
+    else_kw = first_child(alt_case_node, "else_kw")
+
+    then_has_block = False
+    else_has_block = False
+    in_else = False
+
+    for child in alt_case_node.children:
+        if child.type == "else_kw":
+            in_else = True
+            continue
+
+        if child.type == "ifend_kw":
+            continue
+
+        if child.type != "condition_block":
+            continue
+
+        if in_else:
+            else_has_block = True
+        else:
+            then_has_block = True
+
+    if not then_has_block:
+        then_kw = first_child(condition_node, "then_kw")
+        warn_node(
+            then_kw or condition_node,
+            messages,
+            "Empty IF THEN block",
+        )
+
+    if not else_has_block:
+        warn_node(
+            else_kw or alt_case_node,
+            messages,
+            "Empty IF ELSE block",
+        )
+
+
+def check_condition_alt(
+    condition_node,
+    condition_alt_node,
+    messages: list[LintMessage],
+) -> None:
+    alt_case = first_child(
+        condition_alt_node,
+        "condition_alt_case",
+    )
+
+    if alt_case is not None:
+        check_condition_alt_case(
+            condition_node,
+            alt_case,
+            messages,
+        )
+        return
+
+    then_block = first_child(
+        condition_alt_node,
+        "condition_block",
+    )
+
+    if then_block is None:
+        then_kw = first_child(condition_node, "then_kw")
+
+        warn_node(
+            then_kw or condition_node,
+            messages,
+            "Empty IF THEN block",
+        )
+
+
+def check_condition_node(
+    node,
+    messages: list[LintMessage],
+) -> None:
+    if node.type != "condition":
+        return
+
+    condition_alt = first_child(
+        node,
+        "condition_alt",
+    )
+
+    # IF ... GOTO ...
+    if condition_alt is None:
+        return
+
+    check_condition_alt(
+        node,
+        condition_alt,
+        messages,
+    )
 
 
 def check_empty_conditions(
@@ -504,141 +616,17 @@ def check_empty_conditions(
     source_bytes: bytes,
     messages: list[LintMessage],
 ) -> None:
-    """
-    Check for empty IF branches.
-
-    Based on grammar:
-
-        condition:
-          IF logical_expression GOTO label
-          IF logical_expression THEN condition_alt
-
-        condition_alt:
-          optional(condition_block) IFEND
-          condition_alt_case
-
-        condition_alt_case:
-          optional(condition_block)
-          ELSE
-          optional(condition_block)
-          IFEND
-
-        condition_block:
-          repeat1(...)
-    """
-
-    def warn_at(target_node, message: str) -> None:
-        line, col = point_to_line_col(target_node.start_point)
-        messages.append(
-            LintMessage(
-                line=line,
-                col=col,
-                severity="warning",
-                message=message,
-            )
-        )
-
-    def first_child(parent, node_type: str):
-        for child in parent.children:
-            if child.type == node_type:
-                return child
-        return None
-
-    def check_condition_alt(condition_node, condition_alt_node) -> None:
-        """
-        condition_alt is either:
-
-            optional(condition_block) ifend_kw
-
-        or:
-
-            condition_alt_case
-        """
-
-        condition_alt_case = first_child(condition_alt_node, "condition_alt_case")
-
-        if condition_alt_case is not None:
-            check_condition_alt_case(condition_node, condition_alt_case)
-            return
-
-        # No ELSE case:
-        #
-        #   IF <condition> THEN
-        #     optional(condition_block)
-        #   IFEND
-        #
-        # If there is no condition_block, the THEN branch is empty.
-        then_block = first_child(condition_alt_node, "condition_block")
-
-        if then_block is None:
-            then_kw = first_child(condition_node, "then_kw")
-            warn_at(
-                then_kw if then_kw is not None else condition_node,
-                "Empty IF THEN block",
-            )
-
-    def check_condition_alt_case(condition_node, condition_alt_case_node) -> None:
-        """
-        condition_alt_case shape:
-
-            optional(condition_block)
-            else_kw
-            optional(condition_block)
-            ifend_kw
-
-        Split direct children around else_kw.
-        """
-
-        then_children = []
-        else_children = []
-
-        current_branch = "then"
-        else_kw_node = None
-
-        for child in condition_alt_case_node.children:
-            if child.type == "else_kw":
-                current_branch = "else"
-                else_kw_node = child
-                continue
-
-            if child.type == "ifend_kw":
-                current_branch = None
-                continue
-
-            if current_branch == "then":
-                then_children.append(child)
-            elif current_branch == "else":
-                else_children.append(child)
-
-        then_has_block = any(child.type == "condition_block" for child in then_children)
-        else_has_block = any(child.type == "condition_block" for child in else_children)
-
-        if not then_has_block:
-            then_kw = first_child(condition_node, "then_kw")
-            warn_at(
-                then_kw if then_kw is not None else condition_node,
-                "Empty IF THEN block",
-            )
-
-        if not else_has_block:
-            warn_at(
-                else_kw_node if else_kw_node is not None else condition_alt_case_node,
-                "Empty IF ELSE block",
-            )
-
-    if node.type == "condition":
-        condition_alt = first_child(node, "condition_alt")
-
-        # Inline IF has no condition_alt:
-        #
-        #   IF <cond> GOTO <label>
-        #
-        # So only check block IFs.
-        if condition_alt is not None:
-            check_condition_alt(node, condition_alt)
+    check_condition_node(
+        node,
+        messages,
+    )
 
     for child in node.children:
-        check_empty_conditions(child, source_bytes, messages)
+        check_empty_conditions(
+            child,
+            source_bytes,
+            messages,
+        )
 
 
 def check_old_keywords(
@@ -767,66 +755,110 @@ def check_point_split_function_call(
         check_point_split_function_call(child, source_bytes, messages)
 
 
+def first_descendant_of_type(node, node_type: str):
+    if node.type == node_type:
+        return node
+
+    for child in node.children:
+        found = first_descendant_of_type(child, node_type)
+        if found is not None:
+            return found
+
+    return None
+
+
+def warn_sysvar(
+    node,
+    source_bytes: bytes,
+    messages: list[LintMessage],
+    action: str,
+) -> None:
+    text = node_text(node, source_bytes)
+    line, col = point_to_line_col(node.start_point)
+
+    messages.append(
+        LintMessage(
+            line=line,
+            col=col,
+            severity="warning",
+            message=(
+                f"{action} system variable {text}. "
+                "System variables should usually not be modified directly."
+            ),
+        )
+    )
+
+
+def check_sysvar_assignment_node(
+    node,
+    source_bytes: bytes,
+    messages: list[LintMessage],
+) -> None:
+    if node.type == "num_definition":
+        target = next(
+            (child for child in node.children if child.is_named),
+            None,
+        )
+
+        if target is None:
+            return
+
+        sysvar = first_descendant_of_type(
+            target,
+            "num_special_sys_var",
+        )
+
+        if sysvar is not None:
+            warn_sysvar(
+                sysvar,
+                source_bytes,
+                messages,
+                "Assignment to",
+            )
+
+        return
+
+    if node.type == "assignment":
+        if not any(child.type == "del_kw" for child in node.children):
+            return
+
+        sysvar = first_descendant_of_type(
+            node,
+            "num_special_sys_var",
+        )
+
+        if sysvar is not None:
+            warn_sysvar(
+                sysvar,
+                source_bytes,
+                messages,
+                "Deletion of",
+            )
+
+
 def check_assignment_to_sysvar(
     node,
     source_bytes: bytes,
     messages: list[LintMessage],
 ) -> None:
-    """
-    Check if a system variable is being assigned to or deleted.
+    if node.has_error:
+        return
 
-    This is dangerous because these variables can change underneath
-    or may be controlled by HiCAD.
-    """
+    if node.is_missing:
+        return
 
-    def first_descendant_of_type(parent, node_type: str):
-        if parent.type == node_type:
-            return parent
-
-        for child in parent.children:
-            found = first_descendant_of_type(child, node_type)
-            if found is not None:
-                return found
-
-        return None
-
-    def warn_at(target_node, action: str) -> None:
-        text = node_text(target_node, source_bytes)
-        line, col = point_to_line_col(target_node.start_point)
-
-        messages.append(
-            LintMessage(
-                line=line,
-                col=col,
-                severity="warning",
-                message=(
-                    f"{action} system variable {text}. "
-                    "System variables should usually not be modified directly."
-                ),
-            )
-        )
-
-    if node.type == "num_definition":
-        named_children = [child for child in node.children if child.is_named]
-
-        if named_children:
-            target = named_children[0]
-            sysvar = first_descendant_of_type(target, "num_special_sys_var")
-
-            if sysvar is not None:
-                warn_at(sysvar, "Assignment to")
-
-    if node.type == "assignment":
-        has_del = any(child.type == "del_kw" for child in node.children)
-
-        if has_del:
-            sysvar = first_descendant_of_type(node, "num_special_sys_var")
-
-            if sysvar is not None:
-                warn_at(sysvar, "Deletion of")
+    check_sysvar_assignment_node(
+        node,
+        source_bytes,
+        messages,
+    )
 
     for child in node.children:
-        check_assignment_to_sysvar(child, source_bytes, messages)
+        check_assignment_to_sysvar(
+            child,
+            source_bytes,
+            messages,
+        )
 
 
 def lint_source(
@@ -835,6 +867,9 @@ def lint_source(
     errors_only: bool = False,
 ) -> list[LintMessage]:
     parser = load_language_parser(lib_path)
+    tree = parser.parse(source_bytes)
+    root = tree.root_node
+
     tree = parser.parse(source_bytes)
     root = tree.root_node
 
@@ -903,6 +938,10 @@ def validate_encoding(source_bytes: bytes) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+
+    version = importlib.metadata.version("hicad-lint")
+    parser.add_argument("--version", action="version", version=version)
+
     parser.add_argument("file", help="The file to be parsed")
     parser.add_argument(
         "--ts-lib",
